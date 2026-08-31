@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -12,11 +14,16 @@ import (
 	"golang.org/x/net/html"
 )
 
+// userAgent identifies the tool. Sending Go's default gets you blocked by a
+// fair number of sites, which looks like a detection failure and is not one.
+const userAgent = "web-lang-detector/1.0 (+https://github.com/jeremiegoldberg/web-lang-detector)"
+
 // LanguageInfo contient les informations de langue et pays détectées
 type LanguageInfo struct {
-	Language   string
-	Country    string
-	Confidence string
+	URL        string `json:"url"`
+	Language   string `json:"language"`
+	Country    string `json:"country"`
+	Confidence string `json:"confidence"`
 }
 
 // WebLangDetector structure principale pour la détection
@@ -25,10 +32,10 @@ type WebLangDetector struct {
 }
 
 // NewWebLangDetector crée une nouvelle instance du détecteur
-func NewWebLangDetector() *WebLangDetector {
+func NewWebLangDetector(timeout time.Duration) *WebLangDetector {
 	return &WebLangDetector{
 		client: &http.Client{
-			Timeout: 30 * time.Second,
+			Timeout: timeout,
 		},
 	}
 }
@@ -38,7 +45,7 @@ func (w *WebLangDetector) DetectLanguageAndCountry(urlStr string) (*LanguageInfo
 	// Valider l'URL
 	parsedURL, err := url.Parse(urlStr)
 	if err != nil {
-		return nil, fmt.Errorf("URL invalide: %v", err)
+		return nil, fmt.Errorf("invalid URL: %v", err)
 	}
 
 	// Ajouter le schéma si manquant
@@ -48,24 +55,31 @@ func (w *WebLangDetector) DetectLanguageAndCountry(urlStr string) (*LanguageInfo
 	}
 
 	// Récupérer le contenu HTML
-	resp, err := w.client.Get(urlStr)
+	req, err := http.NewRequest(http.MethodGet, urlStr, nil)
 	if err != nil {
-		return nil, fmt.Errorf("erreur lors de la récupération de la page: %v", err)
+		return nil, fmt.Errorf("invalid URL: %v", err)
+	}
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Accept-Language", "*")
+
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetching the page: %v", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("erreur HTTP: %d", resp.StatusCode)
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
 	// Parser le HTML
 	doc, err := html.Parse(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("erreur lors du parsing HTML: %v", err)
+		return nil, fmt.Errorf("parsing HTML: %v", err)
 	}
 
 	// Analyser le contenu
-	langInfo := &LanguageInfo{}
+	langInfo := &LanguageInfo{URL: urlStr}
 
 	// Détecter la langue
 	langInfo.Language = w.detectLanguage(doc, resp.Header)
@@ -508,11 +522,11 @@ func (w *WebLangDetector) calculateConfidence(language, country string) string {
 
 	switch {
 	case confidence >= 80:
-		return "Élevée"
+		return "high"
 	case confidence >= 50:
-		return "Moyenne"
+		return "medium"
 	default:
-		return "Faible"
+		return "low"
 	}
 }
 
@@ -561,25 +575,51 @@ func (w *WebLangDetector) extractText(n *html.Node) string {
 }
 
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Println("Usage: web-lang-detector <URL>")
-		fmt.Println("Exemple: web-lang-detector https://www.example.com")
-		os.Exit(1)
+	var (
+		asJSON  = flag.Bool("json", false, "print the result as JSON, for use in a pipeline")
+		timeout = flag.Duration("timeout", 30*time.Second, "how long to wait for the page")
+	)
+	flag.Usage = func() {
+		fmt.Fprintf(flag.CommandLine.Output(), "Usage: %s [flags] <url>\n\nFlags:\n", os.Args[0])
+		flag.PrintDefaults()
+	}
+	flag.Parse()
+
+	if flag.NArg() != 1 {
+		flag.Usage()
+		os.Exit(2)
 	}
 
-	url := os.Args[1]
-	detector := NewWebLangDetector()
+	target := flag.Arg(0)
+	detector := NewWebLangDetector(*timeout)
 
-	fmt.Printf("Analyse de l'URL: %s\n", url)
-	fmt.Println("=" + strings.Repeat("=", len(url)+15))
-
-	langInfo, err := detector.DetectLanguageAndCountry(url)
+	langInfo, err := detector.DetectLanguageAndCountry(target)
 	if err != nil {
-		fmt.Printf("Erreur: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s: %v\n", target, err)
 		os.Exit(1)
 	}
 
-	fmt.Printf("Langue détectée: %s\n", langInfo.Language)
-	fmt.Printf("Pays détecté: %s\n", langInfo.Country)
-	fmt.Printf("Niveau de confiance: %s\n", langInfo.Confidence)
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(langInfo); err != nil {
+			fmt.Fprintf(os.Stderr, "encoding result: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	fmt.Printf("url        %s\n", langInfo.URL)
+	fmt.Printf("language   %s\n", orNone(langInfo.Language))
+	fmt.Printf("country    %s\n", orNone(langInfo.Country))
+	fmt.Printf("confidence %s\n", langInfo.Confidence)
+}
+
+// orNone keeps an empty field from printing as a blank line, which reads like a
+// bug rather than a result.
+func orNone(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }

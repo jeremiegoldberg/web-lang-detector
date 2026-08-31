@@ -1,4 +1,4 @@
-module web-lang-detector
+module github.com/jeremiegoldberg/web-lang-detector
 
 go 1.24.0
 

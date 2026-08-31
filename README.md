@@ -1,110 +1,99 @@
-# Web Language & Country Detector
+# web-lang-detector
 
-Une application en ligne de commande écrite en Go qui analyse une page web pour déterminer sa langue et son pays d'origine.
+> Tells you what language a web page is in and which country it comes from,
+> from the page itself — no API, no key, no model.
 
-## Fonctionnalités
+![Go](https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white)
+![Dependencies](https://img.shields.io/badge/dependencies-1-brightgreen)
+![Licence](https://img.shields.io/badge/licence-MIT-blue)
 
-- **Détection de langue** : Analyse les balises HTML, headers HTTP et contenu textuel
-- **Détection de pays** : Utilise le TLD (Top Level Domain) et analyse le contenu
-- **Niveau de confiance** : Évalue la fiabilité de la détection
-- **Interface CLI simple** : Facile à utiliser en ligne de commande
+One binary, one dependency (`golang.org/x/net/html`), no service to call. It
+fetches the page, reads what the page already declares about itself, and falls
+back to weaker signals when the declarations are missing.
 
-## Installation
+I wrote it alongside an AI, and wrote about what that was actually like:
+[English](https://blog.jeremiegoldberg.com/en/blogs/coding-with-ai/)
+· [Français](https://blog.jeremiegoldberg.com/blogs/coder-avec-ia/).
 
-### Prérequis
-- Go 1.24+ installé sur votre système
+## Install
 
-### Compilation
-```bash
-go build -o web-lang-detector main.go
+```sh
+go install github.com/jeremiegoldberg/web-lang-detector@latest
 ```
 
-## Utilisation
+Or from a clone:
 
-```bash
-./web-lang-detector <URL>
+```sh
+go build -o web-lang-detector .
 ```
 
-### Exemples
+## Use
 
-```bash
-# Site français
-./web-lang-detector https://www.google.fr
-# Résultat: Langue: fr, Pays: FR, Confiance: Élevée
-
-# Site allemand
-./web-lang-detector https://www.spiegel.de
-# Résultat: Langue: de, Pays: DE, Confiance: Élevée
-
-# Site anglais
-./web-lang-detector https://www.bbc.com
-# Résultat: Langue: en-GB, Pays: GB, Confiance: Élevée
+```console
+$ web-lang-detector https://www.spiegel.de
+url        https://www.spiegel.de
+language   de
+country    DE
+confidence high
 ```
 
-## Méthodes de détection
+`-json` gives you something a pipeline can read:
 
-### Langue
-1. **Headers HTTP** : `Content-Language`
-2. **Attribut HTML** : `lang` dans la balise `<html>`
-3. **Balises meta** : `http-equiv="content-language"` et `property="og:locale"`
-4. **Analyse textuelle** : Détection basée sur des mots-clés communs
-
-### Pays
-1. **TLD (Top Level Domain)** : `.fr` → France, `.de` → Allemagne, etc.
-2. **Balises meta** : `property="og:locale"` avec code pays
-3. **Analyse textuelle** : Détection de mots-clés géographiques
-
-### Niveau de confiance
-- **Élevée** : Langue ET pays détectés avec des méthodes fiables
-- **Moyenne** : Langue OU pays détecté
-- **Faible** : Détection partielle ou incertaine
-
-## Langues supportées
-
-- Français (fr)
-- Anglais (en)
-- Espagnol (es)
-- Allemand (de)
-- Italien (it)
-
-## Pays supportés
-
-L'application reconnaît les TLD suivants :
-- `.fr` → France
-- `.de` → Allemagne
-- `.uk` → Royaume-Uni
-- `.es` → Espagne
-- `.it` → Italie
-- `.ca` → Canada
-- `.au` → Australie
-- `.jp` → Japon
-- `.cn` → Chine
-- `.ru` → Russie
-- Et bien d'autres...
-
-## Structure du projet
-
-```
-web-lang-detector/
-├── main.go          # Code source principal
-├── go.mod          # Dépendances Go
-└── README.md       # Documentation
+```console
+$ web-lang-detector -json https://www.spiegel.de | jq -r .country
+DE
 ```
 
-## Dépendances
+```
+-json               print the result as JSON, for use in a pipeline
+-timeout duration   how long to wait for the page (default 30s)
+```
 
-- `golang.org/x/net/html` : Parser HTML robuste
+Exit codes: `0` on a result, `1` when the page could not be fetched or parsed,
+`2` on bad arguments.
 
-## Limitations
+## How it decides
 
-- La détection basée sur le contenu textuel peut être moins précise pour les sites multilingues
-- Certains sites peuvent utiliser des techniques de détection de langue côté client (JavaScript)
-- Les sites avec peu de contenu textuel peuvent être difficiles à analyser
+Signals, strongest first. The first one that answers wins.
 
-## Améliorations possibles
+**Language**
 
-- Support de plus de langues
-- Détection basée sur l'encodage des caractères
-- Analyse des liens `hreflang`
-- Cache des résultats pour éviter les requêtes répétées
-- Mode verbose pour plus de détails sur la détection
+1. `Content-Language` HTTP header
+2. `lang` attribute on `<html>`
+3. `<meta http-equiv="content-language">` and `og:locale`
+4. `hreflang` links
+5. Keyword frequency in the text — the weak one, and the last resort
+
+**Country**
+
+1. `hreflang` with a region subtag
+2. `og:locale` with a country code
+3. The TLD — `.de` → DE, `.fr` → FR, and the rest of the obvious ones
+4. Legal boilerplate: *Impressum*, *Mentions légales*, *Privacy Policy*
+5. Phone number formats in the page
+
+`confidence` is `high` when both language and country came out, `medium` when
+one did, `low` otherwise. It describes how much of the answer is filled in, not
+how likely it is to be right.
+
+## Where it is wrong
+
+- **A `.com` tells you nothing.** Most of the country signal comes from TLDs, so
+  the entire generic-TLD internet lands on the fallbacks.
+- **Multilingual sites return one answer.** It reports the page it was given,
+  not the site, and a site that serves different languages by geography will
+  answer differently depending on where you run it from.
+- **Client-side rendering defeats it.** It reads the HTML that arrives. A page
+  that decides its language in JavaScript looks empty.
+- **The keyword fallback is crude.** Five languages, common-word counting. It is
+  there so the tool answers something rather than nothing, and it is the reason
+  `confidence` exists.
+- **A CDN or a registrar is not a country.** Serving from Frankfurt says nothing
+  about who publishes the page.
+
+If you need this to be right rather than approximately right, you want a real
+language identification model — `lingua`, `cld3` — and this is not that.
+
+## Licence
+
+MIT.
